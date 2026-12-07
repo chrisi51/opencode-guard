@@ -73,6 +73,8 @@ export interface GuardConfig {
   readonly rules: readonly CustomRule[]
   /** Primary agent with no checks and no redaction (chosen by the user, e.g. Shift+Tab); absent = disabled. */
   readonly unprotectedAgent?: string
+  /** What stays protected under the unprotected agent instead of inheriting its state (`unprotectedExcept`); absent = nothing. */
+  readonly unprotectedExcept?: readonly UnprotectedExcept[]
   /**
    * Checking of tool outputs by the decision model (`outputCheck` option): on by default, `undefined` when turned off.
    * Effective only if the global configuration declares the same address and does not turn it off (`output-check.ts`).
@@ -560,6 +562,7 @@ export const OPTION_KEYS = [
   "allowlist",
   "rules",
   "unprotectedAgent",
+  "unprotectedExcept",
   "outputCheck",
   "promptCheck",
   "profile",
@@ -908,6 +911,30 @@ function unprotectedAgentOption(value: unknown, warnings: string[]): string | un
     return undefined
   }
   return id
+}
+
+/** Children of a session under the unprotected agent that can be kept protected: sub-agents (`/command` sub-tasks and Code Mode agents included), automation runs. */
+export const UNPROTECTED_EXCEPT = ["subagents", "automations"] as const
+export type UnprotectedExcept = (typeof UNPROTECTED_EXCEPT)[number]
+
+/**
+ * A name or a list of names; empty (an unset `{env:…}` included) counts as absent, like the other options. An unknown
+ * name keeps both protected: a misspelled hardening must not be lost.
+ */
+function unprotectedExceptOption(value: unknown, warnings: string[]): UnprotectedExcept[] {
+  if (value === null || isEmpty(value)) return []
+  const items = Array.isArray(value) ? value : [value]
+  const kept = new Set<UnprotectedExcept>()
+  for (const item of items) {
+    const name = text(item)
+    if (typeof item === "string" && name === "") continue
+    if ((UNPROTECTED_EXCEPT as readonly string[]).includes(name)) kept.add(name as UnprotectedExcept)
+    else {
+      warnings.push(`invalid value for unprotectedExcept (${shown(item)}): expected ${UNPROTECTED_EXCEPT.join(" or ")}, both kept protected`)
+      return [...UNPROTECTED_EXCEPT]
+    }
+  }
+  return UNPROTECTED_EXCEPT.filter((name) => kept.has(name))
 }
 
 function logFileOption(value: unknown, env: Record<string, string | undefined>, warnings: string[]): string | undefined {
@@ -1287,6 +1314,17 @@ export function parseConfig(
       unprotectedAgent = unprotectedAgentOption(held?.unprotectedAgent, [])
     }
   }
+  // What stays protected under that agent: from the same sources only, any other value (a project's, even stricter) is
+  // ignored and the global side's stays.
+  let unprotectedExcept = unprotectedExceptOption(options.unprotectedExcept, warnings)
+  if (options.unprotectedExcept !== undefined) {
+    const same = (declared: Readonly<Record<string, unknown>>) => unprotectedExceptOption(declared.unprotectedExcept, []).join() === unprotectedExcept.join()
+    const why = refusal(same)
+    if (why) {
+      warnings.push(`unprotectedExcept ignored: ${why.replace("a relaxation counts", "it counts")}`)
+      unprotectedExcept = unprotectedExceptOption(held?.unprotectedExcept, [])
+    }
+  }
   // Strings never redacted: a relaxation of every rule on secrets and of what the model and the log see, kept in a project
   // trusted at startup, otherwise each only when a global or system declaration lists it too (never quoted).
   const requestedAllowlist = allowlistOption(options.allowlist, warnings)
@@ -1428,6 +1466,7 @@ export function parseConfig(
       allowlist,
       rules,
       ...(unprotectedAgent === undefined ? {} : { unprotectedAgent }),
+      ...(unprotectedExcept.length ? { unprotectedExcept } : {}),
       outputCheck: finalCheck("outputCheck", guardedCheck("outputCheck", outputCheckOption(options.outputCheck, warnings), outputHeld), outputHeld),
       promptCheck: finalCheck("promptCheck", guardedCheck("promptCheck", promptCheckOption(options.promptCheck, warnings), promptHeld), promptHeld),
       ...(layers ? { layers } : {}),

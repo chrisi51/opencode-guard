@@ -487,7 +487,7 @@ export async function registerGate(ctx: GuardContext, deps: GateDeps): Promise<v
     const fromCode = event.tool !== CODEMODE_TOOL && codeCalls.has(key)
     if (event.tool === CODEMODE_TOOL) codeCalls.add(key, true)
     // Unprotected agent chosen by the user: nothing, except the placeholder rule (integrity of the real secret).
-    if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent)) {
+    if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent, undefined, event.messageID)) {
       const kept = placeholderFinding(event.tool, event.input)
       if (kept) {
         log.info(`${event.tool} → deny (${sourceNote("local", kept.rule)}, unprotected agent ${event.agent}): ${kept.reason}`)
@@ -662,7 +662,7 @@ export async function registerGate(ctx: GuardContext, deps: GateDeps): Promise<v
   }
 
   await ctx.permission.hook("evaluate", async (event) => {
-    if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent)) return
+    if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent, undefined, event.source?.messageID)) return
     let posed: Posed | undefined
     try {
       posed = review(event)

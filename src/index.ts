@@ -264,7 +264,7 @@ export async function setupGuard(
   const degraded: string[] = []
   let unprotected: UnprotectedGate = PROTECTED
   try {
-    unprotected = await registerUnprotected(ctx, { agent: config.unprotectedAgent, askAs: config.askAs, log })
+    unprotected = await registerUnprotected(ctx, { agent: config.unprotectedAgent, askAs: config.askAs, log, ...(config.unprotectedExcept ? { except: config.unprotectedExcept } : {}) })
   } catch (error) {
     log.error("unprotected agent unavailable, every agent stays protected", error)
     degraded.push("unprotected agent: UNAVAILABLE")

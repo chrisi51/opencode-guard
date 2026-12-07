@@ -85,6 +85,60 @@ describe("a project cannot unprotect an agent", () => {
   })
 })
 
+describe("unprotectedExcept: what stays protected under the unprotected agent", () => {
+  const options = { unprotectedAgent: AGENT, unprotectedExcept: ["automations"] }
+  it("PU-16: from the global declaration: kept, without a warning; a single name is accepted, order does not matter", () => {
+    const parsed = parseConfig(options, {}, declaring(options), inputs())
+    assert.deepEqual(parsed.config.unprotectedExcept, ["automations"])
+    assert.deepEqual(parsed.warnings, [])
+    const single = { unprotectedAgent: AGENT, unprotectedExcept: "subagents" }
+    assert.deepEqual(parseConfig(single, {}, declaring(single), inputs()).config.unprotectedExcept, ["subagents"])
+    const both = { unprotectedAgent: AGENT, unprotectedExcept: ["automations", "subagents"] }
+    const reordered = { ...both, unprotectedExcept: ["subagents", "automations"] }
+    assert.deepEqual(parseConfig(reordered, {}, declaring(both), inputs()).config.unprotectedExcept, ["subagents", "automations"])
+  })
+  it("PU-17: a project's value is ignored with a warning, even a stricter one: the global side's stays", () => {
+    const weaker = parseConfig({ ...options, unprotectedExcept: [] }, {}, declaring(options), inputs())
+    assert.deepEqual(weaker.config.unprotectedExcept, ["automations"])
+    assert.match(weaker.warnings.join("\n"), /unprotectedExcept ignored: it counts only if the global or system configuration sets it too/)
+    const stricter = parseConfig({ unprotectedAgent: AGENT, unprotectedExcept: ["subagents", "automations"] }, {}, declaring(options), inputs())
+    assert.deepEqual(stricter.config.unprotectedExcept, ["automations"])
+    const alone = parseConfig({ unprotectedAgent: AGENT, unprotectedExcept: ["automations"] }, {}, declaring({ unprotectedAgent: AGENT }), inputs())
+    assert.equal(alone.config.unprotectedExcept, undefined)
+    assert.match(alone.warnings.join("\n"), /unprotectedExcept ignored/)
+  })
+  it("PU-18: an unknown name keeps both protected, with a warning; an empty value counts as absent", () => {
+    const typo = { unprotectedAgent: AGENT, unprotectedExcept: ["automation"] }
+    const parsed = parseConfig(typo, {}, declaring(typo), inputs())
+    assert.deepEqual(parsed.config.unprotectedExcept, ["subagents", "automations"])
+    assert.match(parsed.warnings.join("\n"), /invalid value for unprotectedExcept \("automation"\): expected subagents or automations, both kept protected/)
+    for (const [value, expected] of [["", undefined], [" ", undefined], [["automations", ""], ["automations"]]] as const) {
+      const options = { unprotectedAgent: AGENT, unprotectedExcept: value }
+      const read = parseConfig(options, {}, declaring(options), inputs())
+      assert.deepEqual(read.config.unprotectedExcept, expected, JSON.stringify(value))
+      assert.deepEqual(read.warnings, [], JSON.stringify(value))
+    }
+  })
+  it("PU-20: through the real hooks, a project's [] does not free an automation run; a sub-agent still inherits", async () => {
+    const { fake } = await plugin({ unprotectedAgent: AGENT, unprotectedExcept: ["automations"] }, { unprotectedAgent: AGENT, unprotectedExcept: [] })
+    const shell = (sessionID: string) => ({ sessionID, agent: "general", messageID: "msg_x", id: `call_${sessionID}`, tool: "shell", input: { command: "sudo rm -rf /" } })
+    const checked = async (sessionID: string) => {
+      const before = fake.asserts.length
+      const rejected = await fake.trigger("tool.execute.before", shell(sessionID)).then(() => false, () => true)
+      return rejected || fake.asserts.length > before
+    }
+    for (const [sessionID, extra] of [["ses_aut_01_1", { messageID: "msg_aut_01_1", metadata: { automation: { id: "aut_01" } } }], ["ses_child", { messageID: "msg_c" }]] as const) {
+      fake.setParent(sessionID, "ses_1")
+      fake.switchAgent(sessionID, "general")
+      await fake.trigger("session.prompt", { sessionID, prompt: { text: "go" }, ...extra })
+    }
+    assert.equal(await checked("ses_aut_01_1"), true)
+    assert.equal(await checked("ses_child"), false)
+  })
+  it("PU-19: guard settings says where it counts", () =>
+    assert.equal(SETTING_ENTRIES.find((entry) => entry.name === "unprotectedExcept")?.where, "plugin options of the global or system configuration"))
+})
+
 describe("the command line, with the global declaration", () => {
   it("PU-15: guard settings says where the option counts", () =>
     assert.equal(SETTING_ENTRIES.find((entry) => entry.name === "unprotectedAgent")?.where, "plugin options of the global or system configuration"))

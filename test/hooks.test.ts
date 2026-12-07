@@ -785,7 +785,7 @@ describe("lot 7: unprotected agent — return to protected, child sessions, titl
     })
     assert.ok(!(await title.request.text()).includes(FAKE.openai))
   })
-  it("back to build: controls and redaction return; child session (sub-agent) protected", async () => {
+  it("back to build: controls and redaction return; child session (sub-agent) with no prompt recorded protected", async () => {
     const fake = await ready()
     await fake.trigger("tool.execute.before", call(AGENT, "shell", { command: "rm -rf /" }))
     fake.switchAgent("ses_1", "build")
@@ -803,6 +803,194 @@ describe("lot 7: unprotected agent — return to protected, child sessions, titl
     await fake.trigger("session.prompt", prompt("ses_task"))
     await fake.trigger("tool.execute.before", call(AGENT, "shell", { command: "sudo rm -rf /" }, "ses_task"))
     assert.equal(fake.asserts.length, 0)
+  })
+  it("child session (subagent) of the unprotected agent: its prompt inherits the state — no control, no redaction", async () => {
+    const fake = await ready()
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    const typed = await fake.trigger("session.prompt", { sessionID: "ses_child", messageID: "msg_c", prompt: { text: `DB_PASSWORD=${FAKE.password}` } })
+    assert.ok(typed.prompt.text.includes(FAKE.password))
+    // One session read per prompt, never for the parent already recorded; no agent read: the child's own agent is not ours.
+    assert.deepEqual(fake.lookups, { session: 2, agent: 1 })
+    await fake.trigger("tool.execute.before", call("general", "shell", { command: "sudo rm -rf /" }, "ses_child"))
+    assert.equal(fake.asserts.length, 0)
+    const after = await fake.trigger("tool.execute.after", { ...call("general", "read", { path: ".env" }, "ses_child"), status: "completed", result: { output: FAKE.openai } })
+    assert.ok(String(after.result.output).includes(FAKE.openai))
+  })
+  it("grandchild session (subagent of a subagent): the inherited state propagates", async () => {
+    const fake = await ready()
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    fake.setParent("ses_grand", "ses_child")
+    fake.switchAgent("ses_grand", "explore")
+    await fake.trigger("session.prompt", prompt("ses_grand"))
+    await fake.trigger("tool.execute.before", call("explore", "shell", { command: "sudo rm -rf /" }, "ses_grand"))
+    assert.equal(fake.asserts.length, 0)
+  })
+  it("child session of a protected session, or of one never recorded: protected", async () => {
+    const fake = await ready()
+    fake.switchAgent("ses_1", "build")
+    await fake.trigger("session.prompt", prompt())
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+    fake.setParent("ses_orphan", "ses_unknown")
+    fake.switchAgent("ses_orphan", "general")
+    await fake.trigger("session.prompt", prompt("ses_orphan"))
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_orphan")), /Blocked/)
+  })
+  it("child session: its own agent only — the title agent or another agent's call on it stays protected; placeholder rule kept", async () => {
+    const fake = await ready()
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    const sentInClear = async (agent: string, kind: string) => {
+      const body = JSON.stringify({ messages: [{ role: "user", content: FAKE.openai }] })
+      const request = new Request("https://x.invalid", { method: "POST", body, headers: { "content-type": "application/json" } })
+      const event = await fake.trigger("session.http.request", { kind, sessionID: "ses_child", agent, request })
+      return (await event.request.text()).includes(FAKE.openai)
+    }
+    assert.equal(await sentInClear("general", "chat"), true)
+    assert.equal(await sentInClear("title", "title"), false)
+    // As at the root: a request under the session's own agent is not told apart by its kind.
+    assert.equal(await sentInClear("general", "compaction"), true)
+    const ws = await fake.trigger("session.experimental.ws.send", { kind: "chat", sessionID: "ses_child", agent: "general", frame })
+    assert.ok(ws.frame.includes(FAKE.openai))
+    const titleFrame = await fake.trigger("session.experimental.ws.send", { kind: "title", sessionID: "ses_child", agent: "title", frame })
+    assert.ok(!titleFrame.frame.includes(FAKE.openai))
+    await assert.rejects(fake.trigger("tool.execute.before", call("build", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+    await assert.rejects(
+      fake.trigger("tool.execute.before", call("general", "write", { path: ".env", content: "KEY=[[GUARD_REDACTED:openai_key]]" }, "ses_child")),
+      /redacted secret/,
+    )
+  })
+  it("the parent returns to protected: its subagents too, at once, even still running, a chain included", async () => {
+    const fake = await ready()
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    fake.setParent("ses_grand", "ses_child")
+    fake.switchAgent("ses_grand", "explore")
+    await fake.trigger("session.prompt", prompt("ses_grand"))
+    await fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child"))
+    await fake.trigger("tool.execute.before", call("explore", "shell", { command: "rm -rf /" }, "ses_grand"))
+    assert.equal(fake.asserts.length, 0)
+    fake.switchAgent("ses_1", "build")
+    await fake.trigger("session.prompt", prompt())
+    // No new prompt in the subagents: protected from the parent's prompt on.
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+    await assert.rejects(fake.trigger("tool.execute.before", call("explore", "shell", { command: "rm -rf /" }, "ses_grand")), /Blocked/)
+    const after = await fake.trigger("tool.execute.after", { ...call("general", "read", { path: ".env" }, "ses_child"), status: "completed", result: { output: FAKE.openai } })
+    assert.ok(!String(after.result.output).includes(FAKE.openai))
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+  })
+  it("parent unread at its next prompt, or unprotected only after the child's prompt: the child is protected", async () => {
+    const fake = await ready()
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    fake.failLookups(true)
+    await fake.trigger("session.prompt", prompt())
+    fake.failLookups(false)
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+    // Child prompted while its parent had no state: the parent's later unprotected prompt does not free it.
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    await fake.trigger("session.prompt", prompt())
+    await fake.trigger("tool.execute.before", call(AGENT, "shell", { command: "rm -rf /" }))
+    assert.equal(fake.asserts.length, 0)
+    await assert.rejects(fake.trigger("tool.execute.before", call("general", "shell", { command: "rm -rf /" }, "ses_child")), /Blocked/)
+  })
+})
+
+describe("lot 7b: unprotected agent — unprotectedExcept (sub-agents, automation runs)", () => {
+  const AGENT = "build-unprotected"
+  const call = (agent: string, tool: string, input: unknown, sessionID = "ses_1", messageID = "msg_1") => ({ ...base, sessionID, agent, messageID, id: "call_x", tool, input })
+  const prompt = (sessionID = "ses_1", extra: Record<string, unknown> = {}) => ({ sessionID, messageID: `msg_${Math.random()}`, prompt: { text: "go" }, ...extra })
+  const automation = (sessionID: string, run = "aut_01_1") => ({ sessionID, messageID: `msg_${run}`, prompt: { text: `DB_PASSWORD=${FAKE.password}` }, metadata: { automation: { id: "aut_01", name: "check", run: 1 } } })
+  const free = async (fake: Awaited<ReturnType<typeof ready>>, agent: string, sessionID: string, messageID?: string) => {
+    const before = fake.asserts.length
+    try {
+      await fake.trigger("tool.execute.before", call(agent, "shell", { command: "rm -rf /" }, sessionID, messageID))
+    } catch {
+      return false
+    }
+    return fake.asserts.length === before
+  }
+  async function ready(except?: unknown) {
+    const extra = except === undefined ? {} : { unprotectedExcept: except }
+    const fake = fakeContext({ unprotectedAgent: AGENT, ...extra })
+    await setupGuard(fake.ctx, {}, undefined, declaring(AGENT, extra))
+    fake.switchAgent("ses_1", AGENT)
+    await fake.trigger("session.prompt", prompt())
+    fake.setParent("ses_child", "ses_1")
+    fake.switchAgent("ses_child", "general")
+    fake.setParent("ses_aut_01_1", "ses_1")
+    fake.switchAgent("ses_aut_01_1", "general")
+    return fake
+  }
+  it("by default, an automation run inherits like a sub-agent; so do a Code Mode script's calls in the creating session", async () => {
+    const fake = await ready()
+    const typed = await fake.trigger("session.prompt", automation("ses_aut_01_1"))
+    assert.ok(typed.prompt.text.includes(FAKE.password))
+    assert.equal(await free(fake, "general", "ses_aut_01_1"), true)
+    assert.equal(await free(fake, AGENT, "ses_1", "msg_aut_01_2"), true)
+  })
+  it("automations: the run's child session, its prompt and a Code Mode script's calls stay protected; sub-agents still inherit", async () => {
+    const fake = await ready(["automations"])
+    assert.deepEqual(fake.lookups.session, 1)
+    const typed = await fake.trigger("session.prompt", automation("ses_aut_01_1"))
+    assert.ok(!typed.prompt.text.includes(FAKE.password))
+    // Kept protected without reading the session.
+    assert.deepEqual(fake.lookups.session, 1)
+    assert.equal(await free(fake, "general", "ses_aut_01_1"), false)
+    // A sub-agent of the run is protected through its parent.
+    fake.setParent("ses_grand", "ses_aut_01_1")
+    fake.switchAgent("ses_grand", "explore")
+    await fake.trigger("session.prompt", prompt("ses_grand"))
+    assert.equal(await free(fake, "explore", "ses_grand"), false)
+    // A Code Mode script's calls, in the creating session under its agent: protected; the agent's own calls are not.
+    assert.equal(await free(fake, AGENT, "ses_1", "msg_aut_01_2"), false)
+    const output = await fake.trigger("tool.execute.after", { ...call(AGENT, "read", { path: ".env" }, "ses_1", "msg_aut_01_2"), status: "completed", result: { output: FAKE.openai } })
+    assert.ok(!String(output.result.output).includes(FAKE.openai))
+    assert.equal(await free(fake, AGENT, "ses_1"), true)
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    assert.equal(await free(fake, "general", "ses_child"), true)
+  })
+  it("automations: a prompt sent to an existing session protects it until your next message", async () => {
+    const fake = await ready(["automations"])
+    await fake.trigger("session.prompt", automation("ses_1", "aut_02_1"))
+    assert.equal(await free(fake, AGENT, "ses_1"), false)
+    await fake.trigger("session.prompt", prompt())
+    assert.equal(await free(fake, AGENT, "ses_1"), true)
+  })
+  it("subagents: a sub-agent stays protected; an automation run and a /command sub-task running the agent itself do not", async () => {
+    const fake = await ready(["subagents"])
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    assert.equal(await free(fake, "general", "ses_child"), false)
+    await fake.trigger("session.prompt", automation("ses_aut_01_1"))
+    assert.equal(await free(fake, "general", "ses_aut_01_1"), true)
+    fake.setParent("ses_task", "ses_1")
+    fake.switchAgent("ses_task", AGENT)
+    await fake.trigger("session.prompt", prompt("ses_task"))
+    assert.equal(await free(fake, AGENT, "ses_task"), true)
+  })
+  it("automations: permission.evaluate of a Code Mode script's call is reviewed; the agent's own is not", async () => {
+    const fake = await ready(["automations"])
+    const evaluate = (messageID: string) =>
+      fake.trigger("permission.evaluate", { sessionID: "ses_1", agent: AGENT, action: "shell", resources: ["rm -rf /"], effect: "allow", message: undefined as string | undefined, source: { type: "tool", messageID, id: "call_e" } })
+    assert.equal((await evaluate("msg_aut_01_2")).effect, "deny")
+    assert.equal((await evaluate("msg_1")).effect, "allow")
+  })
+  it("both: every child stays protected, as before inheritance; the agent's own session does not change", async () => {
+    const fake = await ready(["subagents", "automations"])
+    await fake.trigger("session.prompt", prompt("ses_child"))
+    await fake.trigger("session.prompt", automation("ses_aut_01_1"))
+    assert.equal(await free(fake, "general", "ses_child"), false)
+    assert.equal(await free(fake, "general", "ses_aut_01_1"), false)
+    assert.equal(await free(fake, AGENT, "ses_1"), true)
   })
 })
 

@@ -47,6 +47,7 @@ const OMITTED: ReadonlyArray<readonly [string, unknown, (config: GuardConfig) =>
   ["ruleOverrides", { "git-reset-hard": "deny" }, overrideOf("git-reset-hard"), "deny"],
   ["rememberConfirmations", 5, (config) => policy(config).rememberMinutes, 5],
   ["unprotectedAgent", "build-unprotected", (config) => config.unprotectedAgent, "build-unprotected"],
+  ["unprotectedExcept", ["automations"], (config) => config.unprotectedExcept?.join(), "automations"],
   ["allowlist", ["corp-value"], (config) => config.allowlist.join(), "corp-value"],
   ["redactionOff", ["jwt"], (config) => config.disabledPatterns.join(), "jwt"],
   ["exceptions", { "secret-file-read": [SECRET_FILE] }, (config) => policy(config).exceptions?.get("secret-file-read")?.has(SECRET_FILE), true],

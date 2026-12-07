@@ -69,6 +69,8 @@ export interface AssertInput {
 export interface PromptEvent {
   readonly sessionID: string
   readonly messageID?: string
+  /** Set by who sends the prompt: `automation` for an automation's run (OpenCode v2.4). */
+  readonly metadata?: Readonly<Record<string, unknown>>
   prompt: {
     text: string
     files?: Array<{ mention?: unknown }>

@@ -228,7 +228,7 @@ export async function registerRedaction(ctx: GuardContext, deps: RedactionDeps):
         // End of a script: key removed in all cases (success, error, unprotected agent, nothing to redact).
         const script = event.tool === CODEMODE_TOOL
         const innerRedacted = script && codeMode.take(key) === true
-        if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent)) return
+        if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent, undefined, event.messageID)) return
         if (deps.relaxation?.(event.sessionID, event.agent)?.off.has("redactOutputs")) return
         if (event.status === "completed") {
           const result = redactor.redactDeep(event.result)
@@ -265,7 +265,7 @@ export async function registerRedaction(ctx: GuardContext, deps: RedactionDeps):
       // not create the message); it is never an internal error, which leads to a confirmation instead.
       let block: Error | undefined
       try {
-        if (await deps.unprotected?.notePrompt(event.sessionID, event.messageID)) return
+        if (await deps.unprotected?.notePrompt(event)) return
         const relaxed = deps.relaxation?.(event.sessionID, undefined)?.off
         const result = deps.redactPrompt && !relaxed?.has("redactPrompt") ? redactor.redactString(event.prompt.text) : { value: event.prompt.text, count: 0 }
         let text = result.value

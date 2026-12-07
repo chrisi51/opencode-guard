@@ -331,6 +331,19 @@ describe("output check v2 (fake model)", () => {
     await custom.fake.trigger("tool.execute.after", done("read", { output: "file text" }))
     assert.equal(custom.requests.length, 0)
   })
+  it("unprotected agent: the message identifier reaches the gate, so a call of an automation's script can stay checked", async () => {
+    const seen: (string | undefined)[] = []
+    const unprotected = {
+      isUnprotected: async (_session: unknown, _agent: unknown, _request: unknown, messageID?: string) => (seen.push(messageID), !messageID?.startsWith("msg_aut_")),
+      notePrompt: async () => false,
+    }
+    const { fake, requests } = await setup(["thing"], { unprotected })
+    await fake.trigger("tool.execute.after", done("webfetch", { output: "secret thing" }))
+    assert.equal(requests.length, 0)
+    await fake.trigger("tool.execute.after", { ...done("webfetch", { output: "secret thing" }), messageID: "msg_aut_01_2" })
+    assert.ok(requests.length > 0)
+    assert.equal(seen.at(-1), "msg_aut_01_2")
+  })
   it("`question` answers are typed by the user: checked with the prompt questions", async () => {
     const { fake, requests } = await setup(["soleil42"])
     const event = done("question", { output: "User answered: password is soleil42" })

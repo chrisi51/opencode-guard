@@ -291,7 +291,7 @@ export async function registerOutputCheck(ctx: GuardContext, deps: OutputCheckDe
 
   await ctx.tool.hook("execute.after", async (event) => {
     try {
-      if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent)) return
+      if (await deps.unprotected?.isUnprotected(event.sessionID, event.agent, undefined, event.messageID)) return
       const callKey = key(event.sessionID, event.id)
       if (event.tool === CODEMODE_TOOL) codeMode.take(callKey)
       // Internal call of a CodeMode script: the model only sees the result of the outer `execute`.
