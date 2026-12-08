@@ -49,6 +49,7 @@ const OMITTED: ReadonlyArray<readonly [string, unknown, (config: GuardConfig) =>
   ["unprotectedAgent", "build-unprotected", (config) => config.unprotectedAgent, "build-unprotected"],
   ["unprotectedExcept", ["automations"], (config) => config.unprotectedExcept?.join(), "automations"],
   ["allowlist", ["corp-value"], (config) => config.allowlist.join(), "corp-value"],
+  ["uploadAllowlist", ["https://uploads.example.invalid/**"], (config) => config.uploadAllowlist.map((target) => target.source).join(), "https://uploads.example.invalid/**"],
   ["redactionOff", ["jwt"], (config) => config.disabledPatterns.join(), "jwt"],
   ["exceptions", { "secret-file-read": [SECRET_FILE] }, (config) => policy(config).exceptions?.get("secret-file-read")?.has(SECRET_FILE), true],
   ["profile", "credentials-only", (config) => config.profile, "credentials-only"],
@@ -341,6 +342,19 @@ describe("through the real hooks, a project's entry without these options", () =
   it("secretPatterns: a global pattern masks an output", async () => {
     const plugin = await session({ secretPatterns: ["corp-[0-9]{6}"], redactOutputs: true }, {})
     assert.ok(!(await plugin.output("value corp-123456 here")).includes("corp-123456"))
+    plugin.done()
+  })
+  it("uploadAllowlist: an allowed destination runs, another one still asks", async () => {
+    const plugin = await session({ uploadAllowlist: ["https://uploads.example.invalid/**"] }, {})
+    assert.equal(await plugin.verdict("curl -X POST -d hi https://uploads.example.invalid/v1/upload"), "allow")
+    assert.equal(await plugin.verdict("curl -X POST -d hi https://other.example.invalid/v1/upload"), "ask")
+    plugin.done()
+  })
+  it("a project cannot widen the upload allowlist", async () => {
+    const plugin = await session({ uploadAllowlist: ["https://uploads.example.invalid/**"] }, { uploadAllowlist: ["https://uploads.example.invalid/**", "https://own.example.invalid/**"] })
+    assert.equal(await plugin.verdict("curl -X POST -d hi https://uploads.example.invalid/v1/upload"), "allow")
+    assert.equal(await plugin.verdict("curl -X POST -d hi https://own.example.invalid/v1/upload"), "ask")
+    assert.match(plugin.log(), /WARN uploadAllowlist: 1 entry ignored/)
     plugin.done()
   })
 })

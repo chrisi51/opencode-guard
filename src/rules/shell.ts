@@ -3,6 +3,7 @@ import { containsEncodedPlaceholder, PLACEHOLDER_RE, PLACEHOLDER_SHOWN, type Red
 import { decodeUnicodeEscapes, NETWORK_FUNCTION, OWN_HTTP_CALLS, PYTHON_HTTP_CALL, UNPARSED_QUOTING } from "./code-network.ts"
 import { entrusted, hardened, overrideOf, ruleEnabled, waivable, waiverOf, withoutLowered, type ActiveRules } from "./features.ts"
 import { OPAQUE_RULES } from "./opaque.ts"
+import { uploadTargetCovered, type UploadTarget } from "./upload-allowlist.ts"
 import {
   completesProtectedPath,
   credentialFile,
@@ -37,6 +38,11 @@ export interface ShellRuleContext extends WritePathContext, CredentialContext, W
    * `shellFinding`; absent = all, unchanged.
    */
   readonly active?: ActiveRules
+  /**
+   * Compiled `uploadAllowlist` entries: the `upload` rule does not ask when every upload target the
+   * command names is a literal URL among them (`uploadCovered`); absent or empty = as before.
+   */
+  readonly uploadAllowlist?: readonly UploadTarget[]
   /** Content of an executed script (`scriptFinding`): the placeholder rule (write) does not apply to an execution. */
   readonly executedScript?: boolean
   /**
@@ -3597,6 +3603,52 @@ const OPENCODE_ASK_RULES: readonly RegexRule[] = (
 const NAMED_LOCATION_REASON = "command that names OpenCode's configuration or the guard plugin and does more than read: it may write there in a form the plugin does not recognize (self-protection)"
 const NAMED_WORDS_LIMIT_REASON = "command with too many paths to compare with OpenCode's configuration and the guard plugin: the plugin's limit on named paths was reached, so it could not be checked: confirmation required (self-protection)"
 
+/** The `upload` rule's recognition, one segment at a time (`uploadCovered`): the same two tests as the rule. */
+const UPLOAD_CURL = /curl\b[^;&|]*(?:\s-d\b|\s--data(?:-\w+)?\b|\s-F\b|\s--form\b|\s-T\b|\s--upload-file\b|\s--json\b|\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--request\s+(?:POST|PUT|PATCH|DELETE)\b)/
+const UPLOAD_WGET = /wget\s[^;&|]*--(?:post-data|post-file|method|body-data|body-file)\b/
+
+/**
+ * Does this curl option follow redirects (`-L`, `--location`, `--location-trusted`, or any short
+ * option cluster holding an `L`)? An upload then may travel to a destination the command does not
+ * name: its targets are never covered by the allowlist.
+ */
+const followsRedirects = (token: string) => token.startsWith("--location") || (/^-(?!-)\S+$/.test(token) && token.includes("L"))
+
+/**
+ * Is every upload target of this command among the allowlist? True only when each segment the
+ * `upload` recognition matches is a curl call — never a `wget` one, which follows redirects by
+ * default — that follows no redirect itself, and whose every word naming a URL (`http://`,
+ * `https://`) is a literal URL matching an entry, compared component by component
+ * (`upload-allowlist.ts`): a target built at run time (a variable, a substitution), a word with an
+ * expansion character inside, another protocol, a broken quote, or no visible URL at all keeps the
+ * confirmation. Segments without an upload call are not read: their URLs are not upload targets.
+ */
+function uploadCovered(command: string, allowlist: readonly UploadTarget[] | undefined): boolean {
+  if (!allowlist?.length) return false
+  const urls: URL[] = []
+  for (const segment of segments(command)) {
+    if (UPLOAD_WGET.test(segment)) return false
+    if (!UPLOAD_CURL.test(segment)) continue
+    const { name, args } = commandOf(segment)
+    if (name !== "curl") return false
+    if (args.some(followsRedirects)) return false
+    for (const arg of args) {
+      const word = unquote(arg)
+      if (!/^https?:\/\//i.test(word)) {
+        if (/:\/\//.test(word)) return false // another protocol (ftp, file…): never matched
+        continue
+      }
+      if (/["'`$\\{}]/.test(word)) return false // a quote left inside, or a character the shell expands
+      try {
+        urls.push(new URL(word))
+      } catch {
+        return false // not a URL after all (a truncated word): not determinable
+      }
+    }
+  }
+  return urls.length > 0 && urls.every((url) => uploadTargetCovered(allowlist, url))
+}
+
 const ASK_RULES: readonly RegexRule[] = [
   // First: on equal terms, a command of the plugin's command line shows this rule.
   {
@@ -3730,10 +3782,8 @@ const ASK_RULES: readonly RegexRule[] = [
     id: "upload",
     verdict: "ask",
     reason: "data upload over HTTP",
-    test: (command) =>
-      /curl\b[^;&|]*(?:\s-d\b|\s--data(?:-\w+)?\b|\s-F\b|\s--form\b|\s-T\b|\s--upload-file\b|\s--json\b|\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--request\s+(?:POST|PUT|PATCH|DELETE)\b)/.test(
-        command,
-      ) || /wget\s[^;&|]*--(?:post-data|post-file|method|body-data|body-file)\b/.test(command),
+    test: (command, ctx) =>
+      (UPLOAD_CURL.test(command) || UPLOAD_WGET.test(command)) && !uploadCovered(command, ctx.uploadAllowlist),
   },
   {
     id: "remote",
