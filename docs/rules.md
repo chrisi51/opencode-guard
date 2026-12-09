@@ -126,7 +126,47 @@ Each finding names its rule, in the log, in a refusal and in a confirmation. The
 
 For `self-protection`, “does more than read” means what the net can tell from the text: a command that only reads can still ask, among them a reader behind a launcher (`timeout 5 cat opencode.json`, `nice cat opencode.json`, `time cat opencode.json`). [Known limitations](operations.md#known-limitations) lists what the net costs.
 
-`upload` does not ask when every destination the command names is an entry of [`uploadAllowlist`](configuration.md#configuration-reference) (an explicit http(s) destination you allow, wildcards in the path; an entry without a path covers its root `/` only) **and** the call can be read to the end: a `curl` invocation whose first word is `-q`/`--disable` (so no config file — implicit or given — can hold a hidden destination), with no option that changes what is dialled or followed (config files, proxies, DNS overrides, sockets, redirects, alternative services, URL templates, `-k`), no shell expansion or globbing outside quotes (`$`, `*`, `?`, `[`, `{`, … — also in a payload, which the shell would re-cut; a URL with a query keeps its confirmation unless it is quoted — and segments are cut before quotes are read, so a query holding `&`, `;`, `|` or a line break keeps it even when quoted), no whitespace the shell does not cut at (its word cut is space, tab, newline — a vertical tab or a Unicode space stays part of the word), no environment word in front of `curl` (an assignment `FOO=…`, quoted or not — any of which can set a proxy) nor an `export`/`declare`/`typeset`/`readonly`/`local` statement, an `eval`/`set`/`shopt` or an assignment segment anywhere in the command — also one hiding behind group, loop or conditional syntax (`{ …; }`, `do … done`, `then … fi`, a function body): a segment voicing no `curl`/`wget` yet holding such a word keeps the confirmation too, a segment voicing `curl`/`wget` that cannot be read to the end (a covered call shields no neighbour), and only options the guard's tables know. A target built at run time (a variable, a substitution), a schemeless or ambiguous word, a call whose command word is not the bare `curl` (a path-qualified binary, or a launcher of another program — `busybox`, `toybox`, `torsocks` — keeps its own confirmation, an `env` picking the program with `-P`/`--path`/`--argv0` included; env-neutral wrappers like `nohup` unwrap to the bare word), and `wget` (it reads `~/.wgetrc` and follows redirects by default) all keep their confirmation; the values of the other options are payloads, never destinations (an `-T`/`--upload-file` upload to a URL ending in `/` keeps its confirmation: curl appends the local file name to the path it PUTs to), and no other rule is concerned. **Limit:** the environment the call runs in is not read — a proxy variable set in the OpenCode server's environment (`http_proxy`, `https_proxy`, `ALL_PROXY`…) carries a covered command through that proxy although the command line names a direct destination; keep such variables out of that environment if you allowlist uploads.
+## Upload allowlist
+
+The `upload` rule does not ask when every destination the command names is an entry of [`uploadAllowlist`](configuration.md#configuration-reference) (explicit http(s) URLs, wildcards in the path; an entry without a path covers its root `/` only) **and** the `curl` call can be read to the end. The principle is conservative: any ambiguity keeps the confirmation. The reading, in full:
+
+### The call
+
+- The bare command word `curl` — not a path-qualified binary, not a launcher of another program (`busybox`, `toybox`, `torsocks`; `watch` re-cuts its command through `sh -c`), not an `env` picking the program (`-P`/`--path`/`--argv0`). Env-neutral wrappers (`nohup`, `timeout`, …) unwrap to the bare word.
+- `wget` is never covered: it reads `~/.wgetrc` and follows redirects by default.
+- The first option word is `-q`/`--disable`, curl's documented switch that reads no config file — so neither `~/.curlrc` nor any system one can hold a hidden destination.
+- Only options the guard's tables know; an unknown option keeps the confirmation. The values of the other value-taking options are payloads, never destinations — one exception: `-T`/`--upload-file` to a URL ending in `/` keeps its confirmation, because curl appends the local file name to the path it PUTs to.
+
+### Refused option families
+
+Each of these changes what is dialled or followed, writes to a file, or weakens the transfer:
+
+- proxies and SOCKS (`-x`, `-p`, `-U`/`--proxy-user`, `--preproxy`…), DNS overrides (`--doh-url`, the `--dns-*` family, `--resolve`, `--connect-to`), Unix sockets, IPFS gateways
+- redirects (`-L`/`--location…`, `--max-redirs`, `--post301…`), alternative services (`--alt-svc`, `--hsts`), metalink documents — their mirror URLs are dialled at run time
+- URL templates and variables (`--expand`, …), request-line overrides (`--request-target`, `--path-as-is`)
+- file writers: `-o`/`--output`, `-D`/`--dump-header`, `--trace…`, `-c`/`--cookie-jar`, `--libcurl`, `--etag-save`, `-w`/`--write-out` (its `%output{…}` opens a file for writing), `-O`/`-J`/`--remote-name…` — into `~/.curlrc` such a write would steer the calls made later
+- weakened verification: `-k`/`--insecure`, TLS downgrades below 1.2 (`--sslv2`/`--sslv3`, `--tlsv1`…`--tlsv1.1`, `--tls-max`), cipher choosers (`--ciphers`, `--tls13-ciphers`), `--ssl-allow-beast`, `--false-start`, the revocation skippers (`--ssl-no-revoke`, `--ssl-revoke-best-effort`), the code-loading `--engine`
+
+### The words
+
+- A destination is a determinate literal URL: printable ASCII, an explicit `http`/`https` scheme, no variable or substitution, no dot segment (literal or `%2e`-encoded), no percent-encoded character in the host (the parser decodes it, curl dials it literally), brackets only as an IPv6 host — so an IPv6 destination must be quoted. A target built at run time, a schemeless or ambiguous word, keeps its confirmation.
+- No shell expansion or globbing outside quotes (`$`, `{`, `}`, `*`, `[`, `]`, `?` — in a payload as in a target) and no whitespace the shell does not cut at: its word cut is space, tab and newline, so a vertical tab or a Unicode space keeps the confirmation.
+- A URL's query is written with `?`, so an unquoted query keeps its confirmation unless the URL is quoted — and segments are cut before quotes are read, so a quoted URL whose query holds `&`, `;`, `|` or a line break keeps it too.
+
+### The environment
+
+Any of these can set a proxy without the command line saying so, so each keeps the confirmation:
+
+- an assignment word (`FOO=…`, quoted or not) in front of `curl`
+- an `export`/`declare`/`typeset`/`readonly`/`local` statement, an `eval`/`set`/`shopt`/`setopt` that can turn exporting on, or a lone assignment segment — anywhere in the command, also behind group, loop or conditional syntax (`{ …; }`, `do … done`, `then … fi`, a function body); a segment voicing no `curl`/`wget` yet holding any of these words keeps the confirmation too
+
+### No shielding
+
+A covered call vouches only for itself. If another segment of the command voices `curl` or `wget` and cannot be read to the end — another call, `sh -c '…'`, a glued cluster value like `-Tsecret` — the confirmation stays for the whole command. An override denying `upload` stays a denial; no other rule is concerned.
+
+### Limit
+
+The environment the call runs in is not read: a proxy variable set in the OpenCode server's environment (`http_proxy`, `https_proxy`, `ALL_PROXY`…) carries a covered command through that proxy although the command line names a direct destination. Keep such variables out of that environment if you allowlist uploads.
 
 Only `secret-file-read` accepts [exceptions](configuration.md#exceptions-for-one-file-exceptions) and the [memory of confirmations](configuration.md#remembering-confirmations-rememberconfirmations): its findings name the files they are about (its reason in a shell command names them, at most three, then how many more, a relative path or one with a `..` component as written; with the default settings, after the first file, a file recognized by its content alone is not named).
 
