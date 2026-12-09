@@ -144,7 +144,7 @@ Each of these changes what is dialled or followed, writes to a file, or weakens 
 - proxies and SOCKS (`-x`, `-p`, `-U`/`--proxy-user`, `--preproxy`…), DNS overrides (`--doh-url`, the `--dns-*` family, `--resolve`, `--connect-to`), Unix sockets, IPFS gateways
 - redirects (`-L`/`--location…`, `--max-redirs`, `--post301…`), alternative services (`--alt-svc`, `--hsts`), metalink documents — their mirror URLs are dialled at run time
 - URL templates and variables (`--expand`, …), request-line overrides (`--request-target`, `--path-as-is`)
-- file writers: `-o`/`--output`, `-D`/`--dump-header`, `--trace…`, `-c`/`--cookie-jar`, `--libcurl`, `--etag-save`, `-w`/`--write-out` (its `%output{…}` opens a file for writing), `-O`/`-J`/`--remote-name…` — into `~/.curlrc` such a write would steer the calls made later
+- file writers: `-o`/`--output`, `-D`/`--dump-header`, `--trace…`, `-c`/`--cookie-jar`, `--libcurl`, `--etag-save`, `-w`/`--write-out` (its `%output{…}` opens a file for writing), `--stderr` (redirects all stderr writes to a file), `-O`/`-J`/`--remote-name…` — into `~/.curlrc` such a write would steer the calls made later
 - weakened verification: `-k`/`--insecure`, TLS downgrades below 1.2 (`--sslv2`/`--sslv3`, `--tlsv1`…`--tlsv1.1`, `--tls-max`), cipher choosers (`--ciphers`, `--tls13-ciphers`), `--ssl-allow-beast`, `--false-start`, the revocation skippers (`--ssl-no-revoke`, `--ssl-revoke-best-effort`), the code-loading `--engine`
 
 ### The words
@@ -158,7 +158,7 @@ Each of these changes what is dialled or followed, writes to a file, or weakens 
 Any of these can set a proxy without the command line saying so, so each keeps the confirmation:
 
 - an assignment word (`FOO=…`, quoted or not) in front of `curl`
-- an `export`/`declare`/`typeset`/`readonly`/`local` statement, an `eval`/`set`/`shopt`/`setopt` that can turn exporting on, or a lone assignment segment — anywhere in the command, also behind group, loop or conditional syntax (`{ …; }`, `do … done`, `then … fi`, a function body); a segment voicing no `curl`/`wget` yet holding any of these words keeps the confirmation too
+- an `export`/`declare`/`typeset`/`readonly`/`local` statement, an `eval`/`set`/`shopt`/`setopt` that can turn exporting on, a `source`/`.` statement (the file runs in the current shell and can export), or a lone assignment segment — anywhere in the command, also behind group, loop or conditional syntax (`{ …; }`, `do … done`, `then … fi`, a function body); a segment voicing no `curl`/`wget` yet holding any of these words keeps the confirmation too
 
 ### No shielding
 

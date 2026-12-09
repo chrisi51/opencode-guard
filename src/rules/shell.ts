@@ -3655,6 +3655,7 @@ const CURL_REFUSED_PREFIXES = [
   "false-start",
   "write-out",
   "remote-name",
+  "stderr",
   "post302",
   "post303",
 ]
@@ -3682,7 +3683,7 @@ const CURL_VALUE_LONGS = new Set([
   "mail-rcpt", "max-filesize", "max-time", "netrc-file", "noproxy", "oauth2-bearer",
   "parallel-max", "pass", "pinnedpubkey", "proto", "proto-default", "proto-redir", "pubkey", "quote",
   "random-file", "rate", "range", "referer", "request", "retry", "retry-delay", "retry-max-time",
-  "sasl-authzid", "service-name", "speed-limit", "speed-time", "stderr", "telnet-option", "tftp-blksize",
+  "sasl-authzid", "service-name", "speed-limit", "speed-time", "telnet-option", "tftp-blksize",
   "time-cond", "tlsauthtype", "tlspassword", "tlsuser",
   "trace-config", "upload-file", "url", "url-query", "user", "user-agent",
 ])
@@ -3891,9 +3892,11 @@ const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/
 const ENV_LEADING_SEGMENT = /^\s*(?:(?:(?:builtin|command)\s+)?(?:export|declare|typeset|readonly|local|eval|set|shopt|setopt)\b|[A-Za-z_][A-Za-z0-9_]*=)/
 /**
  * The same settings in segments voicing no uploader: structural syntax keeps the statement in the
- * segment beyond the anchored test's reach, so any setter or assignment word there refuses.
+ * segment beyond the anchored test's reach, so any setter, `source`, or dot-source word there
+ * refuses — a sourced file runs in the current shell and can export a proxy. The dot is matched at
+ * a word start (optionally behind grouping characters) so `find .` stays untouched.
  */
-const ENV_ANYWHERE_SEGMENT = /(?:(?:builtin|command)\s+)?\b(?:export|declare|typeset|readonly|local|eval|set|shopt|setopt)\b|(?:^|[\s({])[A-Za-z_][A-Za-z0-9_]*=/
+const ENV_ANYWHERE_SEGMENT = /(?:(?:builtin|command)\s+)?\b(?:export|declare|typeset|readonly|local|eval|set|shopt|setopt|source)\b|(?:^|[\s({])[A-Za-z_][A-Za-z0-9_]*=|^\s*[({!]*\.[ \t]/
 /** Launchers that make the curl word something other than the curl the tables describe: another program's applet, a Tor reroute, or a re-cut through `sh -c`. */
 const OPAQUE_LAUNCHERS = new Set(["busybox", "toybox", "torsocks", "watch"])
 /** `env -P`/`--path` pick the directory the bare word resolves in, `--argv0` the name it answers to. */

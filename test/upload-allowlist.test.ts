@@ -436,6 +436,8 @@ describe("uploadAllowlist: the shell reading", () => {
       "curl -q -d hi https://ai.example.invalid/v1 --dump-header /tmp/h",
       "curl -q -d hi https://ai.example.invalid/v1 --trace /tmp/t",
       "curl -q -d hi https://ai.example.invalid/v1 --trace-ascii /tmp/t",
+      // --stderr redirects all stderr writes to a file — it truncates what it points at
+      "curl -q -d hi https://ai.example.invalid/v1 --stderr /home/test/.bashrc",
       // -c/--cookie-jar overwrite their file even when the transfer never happened; --libcurl and
       // --etag-save write what the server (or the run) dictates
       "curl -q -d hi https://ai.example.invalid/v1 -c ~/.curlrc",
@@ -485,6 +487,19 @@ describe("uploadAllowlist: the shell reading", () => {
     const withOverrides = (override: "deny" | "ask") => ({ ...listed, active: { dangerousCommands: false, sensitiveFiles: false, overrides: new Map([["upload", override]]) } })
     assert.equal(rule("curl -q -d x https://ai.example.invalid/v1", withOverrides("deny")), "upload", "deny stays a denial")
     assert.equal(rule("curl -q -d x https://ai.example.invalid/v1", withOverrides("ask")), "none", "an ask override changes nothing about coverage")
+  })
+  it("sourcing a file can change the environment: the confirmation stays", () => {
+    // A sourced file runs in the current shell: its exports reach the curl call in another segment
+    for (const command of [
+      "source /tmp/proxy.sh; curl -q -d hi https://ai.example.invalid/v1",
+      ". /tmp/proxy.sh; curl -q -d hi https://ai.example.invalid/v1",
+      "{ source /tmp/proxy.sh; curl -q -d hi https://ai.example.invalid/v1; }",
+      "curl -q -d hi https://ai.example.invalid/v1 && . /tmp/proxy.sh",
+      "builtin source /tmp/proxy.sh; curl -q -d hi https://ai.example.invalid/v1",
+    ])
+      assert.equal(rule(command), "upload", command)
+    // A dot that is not a source statement changes nothing
+    assert.equal(rule("curl -q -d hi https://ai.example.invalid/v1 && find . -name x"), "none", "find . is no sourcing")
   })
   it("an env picking the program runs something else than the bare curl", () => {
     for (const command of [
