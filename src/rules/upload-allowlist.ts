@@ -19,8 +19,11 @@ const MAX_URL_CHARS = 4096
  * - no shell metacharacter and no curl globbing character (`$ \ ` { } ( ) < > | ; & * " '`): a word
  *   the shell would expand, split or substitute, or curl would glob into several transfers;
  * - brackets only as the IPv6 literal host, once, at the start of the authority;
- * - no dot segment (`/./`, `/../`): curl squashes them, a server need not, and the raw form is not
- *   what a pattern would match;
+ * - no dot segment (`/./`, `/../`) and none of its percent-encoded forms (`%2e`): the URL parser
+ *   folds the encoded ones into the pathname while curl sends them literally, so the server would
+ *   see a path no entry was written for;
+ * - no percent-encoded character in the host: the parser decodes it (`a%69` reads as `ai`) while
+ *   curl dials the literal name, so no entry could ever settle that difference;
  * - the standard parser accepts it (scheme, host, port, userinfo are its reading).
  * The query and the fragment do not change the destination and are kept; userinfo is kept too, the
  * host after it being what is compared.
@@ -32,6 +35,8 @@ export function determinateURL(word: string): URL | undefined {
   if (/[\\$`{}()<>|;&*"']/.test(word)) return undefined
   const rest = word.replace(/^https?:\/\//i, "").replace(/^(\[[^\]]*\])/, "")
   if (/[[\]]/.test(rest)) return undefined
+  if (/%2e/i.test(word)) return undefined
+  if (rest.split(/[/?#]/, 1)[0]!.includes("%")) return undefined // a `%` in the host: the parser decodes it, curl dials it literally
   if (/\/\.(?:\/|$)/.test(word) || /\/\.\.(?:\/|$)/.test(word)) return undefined
   try {
     return new URL(word)
@@ -94,6 +99,9 @@ export function parseUploadEntry(value: unknown): UploadEntryParse {
   if (!entry) return { ok: false, reason: "empty" }
   if (entry.length > MAX_ENTRY_CHARS) return { ok: false, reason: `longer than ${MAX_ENTRY_CHARS} characters` }
   if (/\s/.test(entry)) return { ok: false, reason: "it contains whitespace" }
+  // The parser folds a backslash into a slash — and collapses dot segments over it (`/a\..\b` becomes
+  // `/b`) — while the entry says something else; a written-down destination keeps no such letter.
+  if (entry.includes("\\")) return { ok: false, reason: "it contains a backslash" }
   let url: URL
   try {
     url = new URL(entry)
@@ -105,6 +113,9 @@ export function parseUploadEntry(value: unknown): UploadEntryParse {
   if (url.search || url.hash) return { ok: false, reason: "a query or fragment is not accepted: only the destination counts" }
   const authority = authorityOf(entry)
   if (authority !== undefined && authority.includes("*")) return { ok: false, reason: "wildcards are accepted in the path only, not in the host or port" }
+  // The command side refuses a percent-encoded host character (the parser decodes it, curl dials it
+  // literally); an entry written that way would be silently re-interpreted into another destination.
+  if (authority !== undefined && authority.includes("%")) return { ok: false, reason: "the host contains a percent-encoded character" }
   return { ok: true, target: { source: entry, scheme: url.protocol.slice(0, -1), host: url.hostname, port: url.port, path: new RegExp(pathPattern(url.pathname)) } }
 }
 

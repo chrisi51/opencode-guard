@@ -3603,8 +3603,16 @@ const OPENCODE_ASK_RULES: readonly RegexRule[] = (
 const NAMED_LOCATION_REASON = "command that names OpenCode's configuration or the guard plugin and does more than read: it may write there in a form the plugin does not recognize (self-protection)"
 const NAMED_WORDS_LIMIT_REASON = "command with too many paths to compare with OpenCode's configuration and the guard plugin: the plugin's limit on named paths was reached, so it could not be checked: confirmation required (self-protection)"
 
-/** The `upload` rule's recognition, one segment at a time (`uploadCovered`): the same two tests as the rule. */
-const UPLOAD_CURL = /curl\b[^;&|]*(?:\s-d\b|\s--data(?:-\w+)?\b|\s-F\b|\s--form\b|\s-T\b|\s--upload-file\b|\s--json\b|\s-X\s*(?:POST|PUT|PATCH|DELETE)\b|\s--request\s+(?:POST|PUT|PATCH|DELETE)\b)/
+/**
+ * The `upload` rule's recognition, one segment at a time (`uploadCovered`): the same two tests as the
+ * rule. A short data option glued to its value (`-dsecret`, `-Tout.dat`, `-Ff=@x`) is an upload
+ * too — getopt reads the rest of the word as the option's value — and so is one inside a short
+ * cluster (`-sTfile`, `-sFf=@x`, `-sXPOST`): the cluster walk of `curlUploadTargets` reads those
+ * correctly once the rule fires, so the recognition looks through the cluster letters for the
+ * upload letters. An over-recognition (any word with a `-d`/`-F`/`-T` letter) only costs one extra
+ * confirmation; `--data…`-style long options keep their own alternatives below.
+ */
+const UPLOAD_CURL = /curl\b[^;&|]*(?:\s-[#A-Za-z0-9]*(?:[dFT](?:\b|\S)|X\s*(?:POST|PUT|PATCH|DELETE)\b)|\s--data(?:-\w+)?\b|\s--form\b|\s--upload-file\b|\s--json\b|\s--request\s+(?:POST|PUT|PATCH|DELETE)\b)/
 const UPLOAD_WGET = /wget\s[^;&|]*--(?:post-data|post-file|method|body-data|body-file)\b/
 
 /**
@@ -3612,7 +3620,13 @@ const UPLOAD_WGET = /wget\s[^;&|]*--(?:post-data|post-file|method|body-data|body
  * beyond the command line — config files (which can hold any option, `url` included), redirects,
  * proxies and SOCKS, DNS over HTTPS or other resolvers, Unix sockets, IPFS gateways (with their own
  * implicit `~/.ipfs/gateway` file), request-line overrides, alternative services, HSTS upgrades,
- * templated URLs and variables, the switch that turns verification off. Matched by prefix: a
+ * templated URLs and variables, the switch that turns verification off, metalink documents (their
+ * mirror URLs are dialled at run time, out of the response), the SSL-version downgrades below 1.2
+ * and the cipher choosers and revocation skippers (the verification the `-k` refusal protects),
+ * the code-loading `--engine`, and the options writing to a file (`-o`, `-D`, `-c`/`--cookie-jar`,
+ * `--output`, `--dump-header`, `--trace…`, `--libcurl`, `--etag-save`: into `~/.curlrc` such a
+ * write would steer the calls made later, and `-c` overwrites its file even when the transfer
+ * fails). Matched by prefix: a
  * refused family only ever grows inside itself (`--proxy`, `--proxy-user`, `--proxy1.0`,
  * `--location`, `--location-trusted`, …), and an option no table knows is refused anyway below.
  */
@@ -3625,7 +3639,7 @@ const CURL_REFUSED_PREFIXES = [
   "variable",
   "unix-socket",
   "abstract-unix-socket",
-  "dns-servers",
+  "dns",
   "ipfs-gateway",
   "request-target",
   "path-as-is",
@@ -3638,12 +3652,36 @@ const CURL_REFUSED_PREFIXES = [
   "insecure",
   "max-redirs",
   "post301",
+  "metalink",
+  "sslv2",
+  "sslv3",
+  "output",
+  "dump-header",
+  "trace",
+  "cookie-jar",
+  "libcurl",
+  "etag-save",
+  "engine",
+  "tls-max",
+  "ciphers",
+  "ssl-allow-beast",
+  "false-start",
+  "write-out",
+  "remote-name",
   "post302",
   "post303",
 ]
 
+/**
+ * Long curl options refused by their exact name — where a prefix would refuse too much: the TLS
+ * versions below 1.2 (1.2 and 1.3 force a modern floor and stay allowed), the TLS 1.3 cipher list
+ * (the `--ciphers` family weakens the suite choice) and the switches skipping revocation checks
+ * (the verification the `-k` refusal protects).
+ */
+const CURL_REFUSED_EXACT = new Set(["tlsv1", "tlsv1.0", "tlsv1.1", "tls13-ciphers", "ssl-no-revoke", "ssl-revoke-best-effort"])
+
 /** Short curl options refused anywhere in a cluster: K config, x proxy, p proxytunnel, L location, k insecure. */
-const CURL_REFUSED_SHORTS = new Set(["K", "x", "p", "L", "k"])
+const CURL_REFUSED_SHORTS = new Set(["K", "x", "p", "L", "k", "U", "o", "D", "c", "w", "O", "J"]) // U: --proxy-user, the proxy family like x and p; o/D/c: the writers (-o writes what the server sends — into `~/.curlrc` it would steer later calls, -c/--cookie-jar overwrites its file even when the transfer fails); w: -w '%output{…}' opens a file for writing (curl ≥ 8.3), the path even hidden in a @file; O/J: --remote-name(-all)/--remote-header-name save the response under the remote's name; refused before the value walk reads them
 
 /**
  * Long curl options that take the next word as their value (curl 8.7.1, exact names only): their
@@ -3652,52 +3690,55 @@ const CURL_REFUSED_SHORTS = new Set(["K", "x", "p", "L", "k"])
  * keeps its confirmation.
  */
 const CURL_VALUE_LONGS = new Set([
-  "aws-sigv4", "cacert", "capath", "cert", "cert-type", "ciphers", "connect-timeout", "cookie", "cookie-jar",
-  "create-file-mode", "crlfile", "curves", "data", "data-ascii", "data-binary", "data-raw", "data-urlencode",
-  "delegation", "dns-interface", "dns-ipv4-addr", "dns-ipv6-addr", "dump-header", "egd-file", "engine",
-  "etag-compare", "etag-save", "expect100-timeout", "form", "form-string", "ftp-account",
+  "aws-sigv4", "cacert", "capath", "cert", "cert-type", "connect-timeout", "continue-at", "cookie",
+  "create-file-mode", "crlfile", "curves", "data", "data-ascii", "data-binary", "data-raw",
+  "data-urlencode", "delegation", "egd-file",
+  "etag-compare", "expect100-timeout", "form", "form-string", "ftp-account",
   "ftp-alternative-to-user", "ftp-method", "ftp-port", "ftp-ssl-ccc-mode", "happy-eyeballs-timeout-ms",
-  "haproxy-clientip", "header", "help", "hostpubmd5", "hostpubsha256", "json", "keepalive-time", "key",
-  "key-type", "krb", "libcurl", "limit-rate", "local-port", "login-options", "mail-auth", "mail-from",
-  "mail-rcpt", "max-filesize", "max-time", "netrc-file", "noproxy", "oauth2-bearer", "output", "output-dir",
+  "haproxy-clientip", "header", "help", "hostpubmd5", "hostpubsha256", "interface", "json", "keepalive-time",
+  "key", "key-type", "krb", "limit-rate", "local-port", "login-options", "mail-auth", "mail-from",
+  "mail-rcpt", "max-filesize", "max-time", "netrc-file", "noproxy", "oauth2-bearer",
   "parallel-max", "pass", "pinnedpubkey", "proto", "proto-default", "proto-redir", "pubkey", "quote",
   "random-file", "rate", "range", "referer", "request", "retry", "retry-delay", "retry-max-time",
   "sasl-authzid", "service-name", "speed-limit", "speed-time", "stderr", "telnet-option", "tftp-blksize",
-  "time-cond", "tls-max", "tls13-ciphers", "tlsauthtype", "tlspassword", "tlsuser", "trace", "trace-ascii",
-  "trace-config", "upload-file", "url", "url-query", "user", "user-agent", "write-out",
+  "time-cond", "tlsauthtype", "tlspassword", "tlsuser",
+  "trace-config", "upload-file", "url", "url-query", "user", "user-agent",
 ])
 
 /** Long curl options without a value (curl 8.7.1; the refused families above never reach these). */
 const CURL_FLAG_LONGS = new Set([
   "anyauth", "append", "basic", "ca-native", "cert-status", "compressed", "compressed-ssh", "create-dirs",
-  "disable-eprt", "disable-epsv", "disallow-username-in-url", "digest", "fail", "fail-early", "fail-with-body",
-  "false-start", "form-escape", "ftp-create-dirs", "ftp-pasv", "ftp-pret", "ftp-skip-pasv-ip",
-  "ftp-ssl-control", "ftp-ssl-ccc", "get", "globoff", "haproxy-protocol", "head", "http0", "http1", "http1.1",
-  "http2", "http2-prior-knowledge", "http3", "http3-only", "ignore-content-length", "include",
-  "junk-session-cookies", "list-only", "manual", "metalink", "netrc", "netrc-optional", "no-alpn",
-  "no-buffer", "no-clobber", "no-keepalive", "no-npn", "no-progress-meter", "no-sessionid", "next",
-  "ntlm", "ntlm-wb", "negotiate", "parallel", "parallel-immediate", "progress-bar", "raw",
-  "remote-header-name", "remote-name", "remote-name-all", "remote-time", "remove-on-error",
-  "retry-all-errors", "retry-connrefused", "sasl-ir", "show-error", "silent", "ssl", "ssl-allow-beast",
-  "ssl-auto-client-cert", "ssl-no-revoke", "ssl-reqd", "ssl-revoke-best-effort", "styled-output",
-  "suppress-connect-headers", "tcp-fastopen", "tcp-nodelay", "tftp-no-options", "tlsv1", "tlsv1.0",
-  "tlsv1.1", "tlsv1.2", "tlsv1.3", "tr-encoding", "trace-ids", "trace-time", "use-ascii", "verbose",
-  "version", "xattr",
+  "crlf", "disable", "disable-eprt", "disable-epsv", "disallow-username-in-url", "digest", "fail", "fail-early",
+  "fail-with-body", "form-escape", "ftp-create-dirs", "ftp-pasv", "ftp-pret",
+  "ftp-skip-pasv-ip", "ftp-ssl-control", "ftp-ssl-ccc", "get", "globoff", "haproxy-protocol", "head",
+  "http0.9", "http1.0", "http1.1", "http2", "http2-prior-knowledge", "http3", "http3-only",
+  "ignore-content-length", "include", "ipv4", "ipv6", "junk-session-cookies", "list-only",
+  "mail-rcpt-allowfails", "manual",
+  "netrc", "netrc-optional", "no-alpn", "no-buffer", "no-clobber", "no-keepalive", "no-npn",
+  "no-progress-meter", "no-sessionid", "next", "ntlm", "ntlm-wb", "negotiate", "parallel",
+  "parallel-immediate", "progress-bar", "raw", "remote-time",
+  "remove-on-error", "retry-all-errors", "retry-connrefused", "sasl-ir", "show-error", "silent", "ssl",
+  "ssl-auto-client-cert", "ssl-reqd",
+  "styled-output", "suppress-connect-headers", "tcp-fastopen", "tcp-nodelay",
+  "tftp-no-options", "tlsv1.2", "tlsv1.3", "tr-encoding", "trace-ids",
+  "use-ascii", "verbose", "version", "xattr",
 ])
 
 /** Short curl options that take a value (the rest of the cluster, or the next word): a payload, never a target. */
 const CURL_VALUE_SHORTS = new Set("AbCcDdEeFHhmoPQrtTtUuwXyYz".split(""))
 
 /** Short curl options without a value. */
-const CURL_FLAG_SHORTS = new Set("aBfgGiIjJlMNnOqRSvVZ012346".split(""))
+const CURL_FLAG_SHORTS = new Set("#aBfgGiIjJlMNnOqRSsvVZ012346".split(""))
 
 /**
  * Characters that, outside quotes, make the shell expand or glob the word: never in an upload call
  * (inside the quotes they are literal and stay). `$` covers variables, `${…}`, `$(…)`; `{`/`}` the
- * brace expansion; `*` and `[`/`]` the pathname globbing, which can cut a payload into new words —
- * among them positional arguments, the destinations.
+ * brace expansion; `*`, `[`/`]` and `?` the pathname globbing, which can cut a word into several
+ * words — among them positional arguments, the destinations. `?` is also the character a URL query
+ * is written with: such a URL keeps its confirmation unless it is quoted — the simple rule is
+ * preferred over the exception (a glob word is one keystroke away from a query word).
  */
-const EXPANSION_OUTSIDE_QUOTES = new Set(["$", "{", "}", "*", "[", "]"])
+const EXPANSION_OUTSIDE_QUOTES = new Set(["$", "{", "}", "*", "[", "]", "?"])
 
 /**
  * Can `segments` be trusted for this segment — can its words be cut as the shell cuts them? True
@@ -3707,8 +3748,10 @@ const EXPANSION_OUTSIDE_QUOTES = new Set(["$", "{", "}", "*", "[", "]"])
  * quotes, no character of `EXPANSION_OUTSIDE_QUOTES` may appear at all: a word holding one is cut
  * by the shell into words this reading cannot follow (a payload that expands into new positional
  * arguments would change the destinations), so the call keeps its confirmation; inside the quotes
- * they are literal and stay. A fragment of a quote-blind split (an unbalanced quote) never passes:
- * what the rest of the command holds is then not known either.
+ * they are literal and stay. Outside the quotes, a whitespace character the shell does not cut at
+ * (anything `/\s/` matches but space, tab and newline are not) keeps the confirmation too: it is part
+ * of the word for the shell, and cutting it here would rearrange the words. A fragment of a quote-blind
+ * split (an unbalanced quote) never passes: what the rest of the command holds is then not known either.
  */
 function quoteSimple(segment: string): boolean {
   if (/[\\`]/.test(segment)) return false
@@ -3721,9 +3764,21 @@ function quoteSimple(segment: string): boolean {
       continue
     }
     if (EXPANSION_OUTSIDE_QUOTES.has(char)) return false
+    // The shell cuts words at its IFS whitespace — space, tab, newline — and at nothing else: a word
+    // holding a vertical tab, a form feed or a Unicode space stays ONE word for it. Cutting such a
+    // character here would move the words around it — a payload into an option's value, a destination
+    // out of the reading — so the call keeps its confirmation.
+    if (char !== " " && char !== "\t" && char !== "\n" && /\s/.test(char)) return false
     if (char === '"' || char === "'") quote = char
   }
   return quote === ""
+}
+
+/** A word of a segment as the shell passes it: its text, and whether the shell built it from a quoted span. */
+interface CutWord {
+  readonly text: string
+  /** The word holds a quoted span: a quoted `'>'` is an argument, never a redirection. */
+  readonly quoted: boolean
 }
 
 /**
@@ -3732,9 +3787,10 @@ function quoteSimple(segment: string): boolean {
  * quoted argument is kept as the empty word the shell passes (`-d ""` is empty data, not a missing
  * argument). Only for a segment `quoteSimple` accepted: there this cut is the shell's.
  */
-function shellWords(segment: string): string[] {
-  const words: string[] = []
+function shellWords(segment: string): CutWord[] {
+  const words: CutWord[] = []
   let word = ""
+  let quoted = false
   let started = false // a word holding an empty quoted span is a word of its own
   let quote = ""
   for (let i = 0; i < segment.length; i++) {
@@ -3750,18 +3806,42 @@ function shellWords(segment: string): string[] {
     if (char === '"' || char === "'") {
       quote = char
       started = true
+      quoted = true
       continue
     }
-    if (/\s/.test(char)) {
-      if (word || started) words.push(word)
+    // Shell whitespace only (the IFS default: space, tab, newline) — `quoteSimple` has refused every
+    // other `\s` character outside quotes, so cutting at `/\s/` here would cut where the shell does not.
+    if (char === " " || char === "\t" || char === "\n") {
+      if (word || started) words.push({ text: word, quoted })
       word = ""
+      quoted = false
       started = false
       continue
     }
     word += char
     started = true
   }
-  if (quote === "" && (word || started)) words.push(word)
+  if (quote === "" && (word || started)) words.push({ text: word, quoted })
+  return words
+}
+
+/**
+ * The arguments of a curl call without its redirections: an unquoted redirection word and, for a
+ * lone operator (`>`, `>>`, `2>&1`…), the word after it — the file the descriptor is pointed at.
+ * A quoted `'>'` is a literal argument the shell hands to curl, not a redirection: it stays — and
+ * being no determinate URL, the call keeps its confirmation. Dropping a quoted look-alike would
+ * hide the words behind it, a destination among them, from the reading.
+ */
+function withoutShellRedirections(tokens: readonly CutWord[]): CutWord[] {
+  const words: CutWord[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    if (token.quoted || !REDIRECTION_WORD.test(token.text) || /^[<>]\(/.test(token.text)) {
+      words.push(token)
+      continue
+    }
+    if (LONE_REDIRECTION.test(token.text)) i++
+  }
   return words
 }
 
@@ -3772,9 +3852,14 @@ function shellWords(segment: string): string[] {
  * templates…), an unknown one, a word built at run time, a schemeless positional (curl would imply
  * a protocol — not determinable here) or no destination at all yields `undefined`, and the call
  * keeps its confirmation. The values of the other value-taking options are payloads, never targets.
+ * One payload changes a destination after all: `-T`/`--upload-file` to a URL ending in `/` — curl
+ * appends the local file name to the path it PUTs to (`/dir/` becomes `/dir/file`, verified against
+ * curl 8.7.1), a path no entry was written for. The confirmation stays for such a call; the guard
+ * does no curl path arithmetic, it only refuses to vouch where curl adds to the written URL.
  */
-function curlUploadTargets(words: readonly string[]): URL[] | undefined {
+function curlUploadTargets(words: readonly CutWord[]): URL[] | undefined {
   const targets: URL[] = []
+  let uploadFile = false // -T/--upload-file seen: a target ending in "/" gets the file name appended by curl
   const dial = (word: string | undefined) => {
     const url = word === undefined ? undefined : determinateURL(word)
     if (!url) return undefined
@@ -3783,7 +3868,7 @@ function curlUploadTargets(words: readonly string[]): URL[] | undefined {
   }
   let ended = false
   for (let i = 0; i < words.length; i++) {
-    const word = words[i]!
+    const word = words[i]!.text
     if (ended) {
       if (!dial(word)) return undefined // after `--`, every word is a destination
       continue
@@ -3797,10 +3882,12 @@ function curlUploadTargets(words: readonly string[]): URL[] | undefined {
       const name = eq < 0 ? word.slice(2) : word.slice(2, eq)
       const attached = eq < 0 ? undefined : word.slice(eq + 1)
       if (CURL_REFUSED_PREFIXES.some((prefix) => name.startsWith(prefix))) return undefined
+      if (CURL_REFUSED_EXACT.has(name)) return undefined
       if (name === "url") {
-        if (!dial(attached !== undefined ? attached : words[++i])) return undefined
+        if (!dial(attached !== undefined ? attached : words[++i]?.text)) return undefined
         continue
       }
+      if (name === "upload-file") uploadFile = true // its value is the file; the dialled word follows as a target
       if (CURL_VALUE_LONGS.has(name)) {
         if (attached === undefined) i++ // the next word is the option's value: a payload
         continue
@@ -3813,6 +3900,7 @@ function curlUploadTargets(words: readonly string[]): URL[] | undefined {
       for (let j = 0; j < cluster.length; j++) {
         const letter = cluster[j]!
         if (CURL_REFUSED_SHORTS.has(letter)) return undefined
+        if (letter === "T") uploadFile = true
         if (CURL_VALUE_SHORTS.has(letter)) {
           if (j === cluster.length - 1) i++ // the value is the next word (attached otherwise)
           break
@@ -3823,25 +3911,51 @@ function curlUploadTargets(words: readonly string[]): URL[] | undefined {
     }
     if (!dial(word)) return undefined // a positional word: curl dials it
   }
+  // A `-T` upload to a URL ending in "/": curl PUTs to the file name appended to it, not to the
+  // written URL — no entry was written for that path, so the confirmation stays.
+  if (uploadFile && targets.some((url) => url.pathname.endsWith("/"))) return undefined
   return targets.length ? targets : undefined
 }
 
 /**
- * An environment assignment in front of the curl word (`FOO=1 curl …`, `env FOO=1 curl …`): the
- * environment it sets is not read here — a proxy variable (`https_proxy=…`) would change what is
- * dialled without the command line saying so. The call keeps its confirmation.
+ * Environment-setting shapes the reading must refuse. An assignment word (`FOO=…`, quoted or not)
+ * in front of curl sets the environment the call runs in — a proxy variable (`https_proxy=…`)
+ * would change what is dialled without the command line saying so — and `export`/`declare` in one
+ * segment reaches the curl call in another all the same. A regex over the raw line cannot see every
+ * shape of this (`pad='a b' curl …`: a quoted value with a space; a lone assignment segment between
+ * separators), so the check is word- and segment-based, over every segment of the command. `builtin`/
+ * `command` in front of the statement count the same; `readonly`/`local` (exporting under `set -a`)
+ * and `eval`/`set`/`shopt`/zsh's `setopt` (which can turn exporting on) lead segments of the same effect.
  */
-const ASSIGNMENT_BEFORE_CURL = /(?:^|[\s;&|(`])(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)+curl\b/
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/
+const ENV_LEADING_SEGMENT = /^\s*(?:(?:(?:builtin|command)\s+)?(?:export|declare|typeset|readonly|local|eval|set|shopt|setopt)\b|[A-Za-z_][A-Za-z0-9_]*=)/
+/**
+ * A segment voicing no uploader can still set the shell's environment: group, loop and conditional
+ * syntax (`{ …`, `( …`, `do …`, `then …`, a function body, a `case` arm) keeps the statement in the
+ * same segment as the setting behind it, out of reach of the anchored test. Any setter word or
+ * assignment word there refuses — an over-refusal only costs one confirmation.
+ */
+const ENV_ANYWHERE_SEGMENT = /(?:(?:builtin|command)\s+)?\b(?:export|declare|typeset|readonly|local|eval|set|shopt|setopt)\b|(?:^|[\s({])[A-Za-z_][A-Za-z0-9_]*=/
+/** Launchers that make the curl word something else than the curl the tables describe: busybox/toybox run their own applet, torsocks reroutes every connection (and the DNS with it) through Tor, watch re-cuts its command through `sh -c` — a quoted word it was given is split again into arguments of the call it repeats (`nohup busybox curl …` included). */
+const OPAQUE_LAUNCHERS = new Set(["busybox", "toybox", "torsocks", "watch"])
+/** `env -P`/`--path` pick the directory the bare word is resolved in, `--argv0` the name it answers to: the program that runs is then not the curl the tables describe. */
+const ENV_PATH_OPTION = /^-{1,2}(?:P|path|argv0)/
+/** A segment voicing the uploader's name: read it completely or it is not covered. A glued short-cluster value (`-Tsecret`) fools the upload-option regex, so the regex alone cannot decide which segments to read. */
+const UPLOADER_MENTION = /\b(?:curl|wget)\b/
 
 /**
  * Is every upload target of this command among the allowlist? True only when every segment the
- * `upload` recognition matches is a curl call that can be read completely: its words cut as the
+ * command speaks of curl or wget in is a curl call that can be read completely: its words cut as the
  * shell cuts them (`quoteSimple` — no expansion or globbing character outside quotes, so no word
- * the shell would re-cut), no environment assignment in front of it, its first word `-q`/`--disable`
+ * the shell would re-cut), no assignment word in front of the curl word, no `export` statement or
+ * assignment segment anywhere, the command word the bare `curl` (a path-qualified one is a program
+ * the reading cannot identify), its first word `-q`/`--disable`
  * — curl's documented switch that no config file is read, so neither `~/.curlrc` nor any system one
  * can hold a hidden destination — no `-K`/`--config`, no option that changes what is dialled or
  * followed, only options the tables know, and every destination a determinate literal URL matching
- * an entry. `wget` is never covered (it reads `~/.wgetrc` and follows redirects by default); a
+ * an entry. A covered call shields nothing: a neighbour segment the reading cannot make out (another
+ * curl call, `sh -c '…'`, a glued cluster value) keeps the confirmation for the whole command.
+ * `wget` is never covered (it reads `~/.wgetrc` and follows redirects by default); a
  * segment that is not a curl call, a word that is not determinable, or no visible destination keeps
  * the confirmation. The environment the call runs in is not read at all: proxy variables set there
  * are a documented limit of the option (Configuration), not something this check can see.
@@ -3849,14 +3963,35 @@ const ASSIGNMENT_BEFORE_CURL = /(?:^|[\s;&|(`])(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t
 function uploadCovered(command: string, allowlist: readonly UploadTarget[] | undefined): boolean {
   if (!allowlist?.length) return false
   const targets: URL[] = []
-  for (const segment of segments(command)) {
-    if (UPLOAD_WGET.test(segment)) return false
-    if (!UPLOAD_CURL.test(segment)) continue
-    if (!quoteSimple(segment) || ASSIGNMENT_BEFORE_CURL.test(segment)) return false
-    const { name, args } = commandOfWords(shellWords(segment))
-    if (name !== "curl") return false
+  // Cut where the shell cuts: `2>&1`, `>&2`, `&>` are redirection words, not separators — splitting
+  // at their `&` would move the words behind them out of the reading, a destination among them.
+  for (const segment of segments(command, SHELL_SEPARATORS)) {
+    // A segment leading with an export/declare statement or an assignment: its environment reaches
+    // every other segment of the command, so the reading cannot cover any of them.
+    if (ENV_LEADING_SEGMENT.test(segment)) return false
+    if (!UPLOADER_MENTION.test(segment)) {
+      // Behind structural syntax the anchored test cannot see a setting; one that sets the
+      // environment nonetheless reaches the curl call in another segment all the same.
+      if (ENV_ANYWHERE_SEGMENT.test(segment)) return false
+      continue
+    }
+    if (!quoteSimple(segment)) return false
+    const tokens = shellWords(segment)
+    // Word by word, as the shell reads them: every word in front of the curl word that looks like
+    // an assignment sets the environment (`FOO=1 curl …`, `pad='a b' curl …`, `env FOO=1 curl …`),
+    // and an opaque launcher, or an env option picking the program, in front of it runs something
+    // else than the curl the tables describe.
+    const cmdAt = tokens.findIndex((token) => commandName(token.text) === "curl")
+    if (cmdAt < 0 || tokens.slice(0, cmdAt).some((token) => ASSIGNMENT_WORD.test(token.text) || OPAQUE_LAUNCHERS.has(commandName(token.text)) || ENV_PATH_OPTION.test(token.text))) return false
+    const { name, args, path } = commandOfWords(tokens.map((token) => token.text))
+    // The bare command word only: `./curl`, `/tmp/curl` are programs the reading cannot identify
+    // (any executable named `curl` gets the relaxation otherwise), so they keep the confirmation.
+    if (name !== "curl" || path !== "curl") return false
     if (args[0] !== "-q" && args[0] !== "--disable") return false
-    const found = curlUploadTargets(withoutRedirections(args.slice(1)))
+    // The arguments carry the quoting of the words they were cut from: `withoutShellRedirections`
+    // drops the redirections only where the shell would have dropped them. The `-q`/`--disable`
+    // word itself is checked above and not walked: it is curl's own switch, read before the rest.
+    const found = curlUploadTargets(withoutShellRedirections(tokens.slice(tokens.length - args.length + 1)))
     if (!found) return false
     targets.push(...found)
   }
@@ -3997,7 +4132,10 @@ const ASK_RULES: readonly RegexRule[] = [
     verdict: "ask",
     reason: "data upload over HTTP",
     test: (command, ctx) =>
-      (UPLOAD_CURL.test(command) || UPLOAD_WGET.test(command)) && !uploadCovered(command, ctx.uploadAllowlist),
+      (UPLOAD_CURL.test(command) || UPLOAD_WGET.test(command)) &&
+      // A denial set for this rule stays a denial: the allowlist lifts a confirmation, never a
+      // refusal — where `upload` is denied, the coverage is not consulted at all.
+      (ctx.active?.overrides?.get("upload") === "deny" || !uploadCovered(command, ctx.uploadAllowlist)),
   },
   {
     id: "remote",

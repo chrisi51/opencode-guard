@@ -1367,6 +1367,8 @@ export function parseConfig(
   }
   // Upload destinations the `upload` rule does not ask about: a relaxation like the others (it lifts a confirmation),
   // each entry counted only when a global or system declaration lists it too, or in a project trusted at startup.
+  // The comparison is between the entries as written (case included): a project entry differing from the declared
+  // one only in spelling fails closed here, before the normalized matching of compileUploadTargets ever sees it.
   const requestedUploads = uploadAllowlistOption(options.uploadAllowlist, warnings)
   const keptUploads = requestedUploads.filter(
     (item) => trusted() || !refusal((declaration) => uploadAllowlistOption(declaration.uploadAllowlist, []).includes(item)),
