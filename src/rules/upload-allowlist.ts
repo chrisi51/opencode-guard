@@ -4,7 +4,41 @@
 // the URL parser (normalization, dot segments, lowercase host, default ports). A command is covered
 // only when every upload target it names is a literal URL matching an entry: a target built at run
 // time, an ambiguous word, another protocol, a redirect-following call or `wget` (which follows
-// redirects by default) keep the confirmation. Nothing here compares URLs as substrings.
+// redirects by default) keep the confirmation. Nothing here compares URLs as substrings. What makes
+// a call readable to the end — its option walk, its refusal of config files, proxies, DNS and
+// template options — is `uploadCovered` in `shell.ts`.
+
+/** Longest target word accepted (a sanity bound; a longer one keeps the confirmation). */
+const MAX_URL_CHARS = 4096
+
+/**
+ * Is this whole word a determinate http(s) URL — one the allowlist may judge? The checks answer the
+ * ways curl and the URL parser could disagree about what the word dials:
+ * - only printable ASCII: no control characters, no space, no non-ASCII host (the parser would
+ *   punycode it, curl sends the raw name — a divergence no entry could settle);
+ * - no shell metacharacter and no curl globbing character (`$ \ ` { } ( ) < > | ; & * " '`): a word
+ *   the shell would expand, split or substitute, or curl would glob into several transfers;
+ * - brackets only as the IPv6 literal host, once, at the start of the authority;
+ * - no dot segment (`/./`, `/../`): curl squashes them, a server need not, and the raw form is not
+ *   what a pattern would match;
+ * - the standard parser accepts it (scheme, host, port, userinfo are its reading).
+ * The query and the fragment do not change the destination and are kept; userinfo is kept too, the
+ * host after it being what is compared.
+ */
+export function determinateURL(word: string): URL | undefined {
+  if (!word || word.length > MAX_URL_CHARS) return undefined
+  if (!/^https?:\/\//i.test(word)) return undefined
+  if (/[^\x21-\x7e]/.test(word)) return undefined
+  if (/[\\$`{}()<>|;&*"']/.test(word)) return undefined
+  const rest = word.replace(/^https?:\/\//i, "").replace(/^(\[[^\]]*\])/, "")
+  if (/[[\]]/.test(rest)) return undefined
+  if (/\/\.(?:\/|$)/.test(word) || /\/\.\.(?:\/|$)/.test(word)) return undefined
+  try {
+    return new URL(word)
+  } catch {
+    return undefined
+  }
+}
 
 /** Longest entry accepted (bounds the compiled path pattern). */
 const MAX_ENTRY_CHARS = 2000
