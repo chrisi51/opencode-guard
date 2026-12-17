@@ -152,11 +152,14 @@ export function uploadTargetCovered(targets: readonly UploadTarget[], url: URL):
  * The literal URL candidates of the command text. A QUOTED URL (`'…'` or `"…"`) keeps every character
  * up to its closing quote: inside quotes `&`, `;` and `,` are path content, not shell separators —
  * `'https://u/allowed;other'` is one argument curl dials as written, and matching a truncated
- * `/allowed` against an exact entry would vouch for a destination the call does not use. An UNQUOTED
- * URL ends at the whitespace, quote, backtick or shell operator that ends the word (`<`, `>`, `|`,
- * `&`, `;`); a comma does not end it — no shell operator splits on one.
+ * `/allowed` against an exact entry would vouch for a destination the call does not use; the same
+ * holds for parentheses. An UNQUOTED URL ends at the whitespace, quote, backtick or shell operator
+ * that ends the word (`<`, `>`, `|`, `&`, `;`), and at a bare `(` or `)`: `(curl … https://u/x)` and
+ * `$(curl … https://u/x)` pass the URL without the closing parenthesis, and a POSIX shell refuses a
+ * word holding one. A comma does not end it — no shell operator splits on one. The scheme is matched
+ * in any case: the parser lowercases it, as curl reads schemes case-insensitively.
  */
-const COMMAND_URL = /(['"])(https?:\/\/[\s\S]*?)\1|\b(https?:\/\/[^\s"'`<>|&;]+)/g
+const COMMAND_URL = /(['"])(https?:\/\/[\s\S]*?)\1|\b(https?:\/\/[^\s"'`<>|&;()]+)/gi
 
 /** The candidates in order: the quoted URL whole, else the unquoted one up to the shell's word end. */
 function commandUrlCandidates(command: string): string[] {
@@ -168,19 +171,14 @@ function commandUrlCandidates(command: string): string[] {
   return candidates
 }
 
-/** The recognisable upload targets of a command: its literal http(s) URLs, as the URL parser reads them. */
-function commandTargets(command: string): URL[] {
-  const targets: URL[] = []
-  for (const raw of commandUrlCandidates(command)) {
-    try {
-      const url = new URL(raw)
-      if (url.protocol === "http:" || url.protocol === "https:") targets.push(url)
-    } catch {
-      // Not a URL the parser accepts: not a recognisable target.
-    }
-  }
-  return targets
-}
+/**
+ * Characters a candidate must not hold for the allowlist to vouch for it: the URL parser folds a
+ * backslash into a slash (collapsing dot segments over it — an entry holding one is refused,
+ * `parseUploadEntry`) and strips tabs and newlines, while the shell keeps them in the word.
+ * `trusted.invalid\@other` is curl's username-prefix before the `@`, dialling `other`; the parser
+ * reads the host `trusted.invalid` — no single destination, so the confirmation stays.
+ */
+const READ_DIFFERENTLY = /[\\"\t\n\r]/
 
 /**
  * The reason of the `upload` finding, naming the destinations the command text holds: the decision
@@ -198,7 +196,10 @@ export function uploadFindingReason(command: string): string {
 /**
  * Is every recognisable upload target of this command among the allowlist? The command text yields
  * its literal http(s) URLs — a URL anywhere in it counts, a payload URL included; every one must
- * match an entry. No URL in the command, or one that does not match, keeps the confirmation.
+ * match an entry. No URL in the command, one that does not match, one the parser cannot read, or one
+ * holding a character the parser folds or strips (`READ_DIFFERENTLY`) keeps the confirmation — a
+ * candidate is never dropped in silence: dropping it could let the rest vouch for a call that also
+ * names it.
  *
  * This is the trust decision it claims to be: the URLs as written are checked, and nothing else is
  * read — not what the shell would expand, not what curl's options, a config file or the server's
@@ -207,6 +208,18 @@ export function uploadFindingReason(command: string): string {
  */
 export function uploadCovered(command: string, allowlist: readonly UploadTarget[] | undefined): boolean {
   if (!allowlist?.length) return false
-  const targets = commandTargets(command)
-  return targets.length > 0 && targets.every((url) => uploadTargetCovered(allowlist, url))
+  const candidates = commandUrlCandidates(command)
+  if (candidates.length === 0) return false
+  for (const raw of candidates) {
+    if (READ_DIFFERENTLY.test(raw)) return false
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      return false
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false
+    if (!uploadTargetCovered(allowlist, url)) return false
+  }
+  return true
 }

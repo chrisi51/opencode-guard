@@ -299,10 +299,24 @@ async function session(global: string | Json, project: Json, env: Record<string,
     }
     return fake.asserts.length > before ? "ask" : "allow"
   }
+  /** The second guard hook: `permission.evaluate` on the call's shell sub-command (OpenCode's own parser splits it). */
+  const evaluate = async (command: string) => {
+    const event = await fake.trigger("permission.evaluate", {
+      sessionID: "s",
+      agent: "build",
+      messageID: "m",
+      id: `c${++call}`,
+      action: "shell",
+      resources: [command],
+      effect: "allow",
+      message: undefined as string | undefined,
+    })
+    return event.effect
+  }
   const output = async (text: string) => JSON.stringify((await fake.trigger("tool.execute.after", { sessionID: "s", agent: "build", messageID: "m", id: `c${++call}`, tool: "shell", input: { command: "cat f" }, status: "completed", result: { output: text, content: [{ type: "text", text }] } })).result)
   try {
     await setupGuard(fake.ctx, env, systemDir, globalDir)
-    return { verdict, output, calls, log: () => readFileSync(logFile, "utf8"), done: () => void (globalThis.fetch = original) }
+    return { verdict, evaluate, output, calls, log: () => readFileSync(logFile, "utf8"), done: () => void (globalThis.fetch = original) }
   } catch (error) {
     globalThis.fetch = original
     throw error
@@ -348,6 +362,40 @@ describe("through the real hooks, a project's entry without these options", () =
     const plugin = await session({ uploadAllowlist: ["https://uploads.example.invalid/**"] }, {})
     assert.equal(await plugin.verdict("curl -q -X POST -d hi https://uploads.example.invalid/v1/upload"), "allow")
     assert.equal(await plugin.verdict("curl -q -X POST -d hi https://other.example.invalid/v1/upload"), "ask")
+    plugin.done()
+  })
+  it("uploadAllowlist: the review shapes on both hooks — the bypasses ask, the listed shapes run", async () => {
+    const plugin = await session({ uploadAllowlist: ["https://uploads.example.invalid/**"] }, {})
+    // The backslash candidate: the parser sees the listed host, curl dials the host after the `@`.
+    const backslash = `curl -q -X POST -d hi 'https://uploads.example.invalid\\@other.example.invalid/x'`
+    assert.equal(await plugin.verdict(backslash), "ask")
+    assert.equal(await plugin.evaluate(backslash), "ask")
+    // An uppercase scheme outside the allowlist, beside a listed lowercase one.
+    const uppercase = "curl -q -X POST -d hi https://uploads.example.invalid/v1 HTTP://OTHER.example.invalid/x"
+    assert.equal(await plugin.verdict(uppercase), "ask")
+    assert.equal(await plugin.evaluate(uppercase), "ask")
+    // An unreadable candidate: the listed URL does not vouch for it.
+    const unreadable = "curl -q -X POST -d hi https://uploads.example.invalid/v1 https://other.example.invalid:80x/y"
+    assert.equal(await plugin.verdict(unreadable), "ask")
+    assert.equal(await plugin.evaluate(unreadable), "ask")
+    // A listed destination in capitals: both hooks let it run.
+    const capitals = "curl -q -X POST -d hi HTTPS://Uploads.Example.Invalid/v1/upload"
+    assert.equal(await plugin.verdict(capitals), "allow")
+    assert.equal(await plugin.evaluate(capitals), "allow")
+    plugin.done()
+  })
+  it("uploadAllowlist: the P2 grouping shape on both hooks — an EXACT entry, the parenthesis ended the word", async () => {
+    // An exact entry on purpose: `/**` matches the parenthesis-carrying candidate too.
+    const plugin = await session({ uploadAllowlist: ["https://uploads.example.invalid/v1/upload"] }, {})
+    const grouped = "(curl -q -X POST -d hi https://uploads.example.invalid/v1/upload)"
+    assert.equal(await plugin.verdict(grouped), "allow")
+    assert.equal(await plugin.evaluate(grouped), "allow")
+    const sub = "$(curl -q -X POST -d hi https://uploads.example.invalid/v1/upload)"
+    assert.equal(await plugin.verdict(sub), "allow")
+    assert.equal(await plugin.evaluate(sub), "allow")
+    const other = "(curl -q -X POST -d hi https://uploads.example.invalid/v1/other)"
+    assert.equal(await plugin.verdict(other), "ask", "the group launders no unlisted destination")
+    assert.equal(await plugin.evaluate(other), "ask")
     plugin.done()
   })
   it("a project cannot widen the upload allowlist", async () => {
